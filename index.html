@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Pasteveil · Private draft editor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5ef;color:#182f2c;font:16px/1.5 system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:26px 4%}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #cdd6cf;padding-bottom:22px}strong{letter-spacing:-1px;font-size:23px}strong:before{content:'◩';background:#135446;color:#c7f58a;padding:3px 9px;border-radius:10px;margin-right:9px}small,#status{color:#48635c;font-size:14px}h1{font:normal clamp(36px,5vw,58px)/1.08 Georgia;letter-spacing:-1.8px;margin:36px 0 12px}p{margin:0 0 22px}button,input,textarea{font:inherit;color:inherit}button{cursor:pointer;background:white;border:1px solid #cbd6cf;border-radius:9px;font-size:14px;font-weight:600;padding:10px 16px}button:hover{border-color:#135446}button:disabled{opacity:.55;cursor:default}button[aria-pressed=true],.primary{background:#135446;color:white;border-color:#135446}nav{justify-content:start;margin:22px 0 16px}nav button:last-child{margin-left:auto}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{min-width:0;background:#fff;border:1px solid #d3dbd4;border-radius:17px;overflow:hidden;display:flex;flex-direction:column}article:last-child{background:#e7f1e7;border-color:#c4d9cd}.row{padding:16px 20px}article>.row:first-child{border-bottom:1px solid #173e3120;font-weight:650}textarea{display:block;width:100%;min-height:260px;flex:1;resize:vertical;border:none;background:transparent;padding:20px;line-height:1.65}textarea:focus-visible{outline-offset:-3px}input{min-width:0;flex:1;width:100px;border:1px solid #cad5ce;border-radius:8px;padding:10px;font-size:14px}#tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}#tags button{overflow-wrap:anywhere;max-width:100%}footer{margin-top:22px;border-top:1px solid #cdd6cf;padding-top:15px}#status{min-height:22px}#counts{font-size:13px;font-weight:500} [hidden]{display:none!important}@media(max-width:680px){section{grid-template-columns:1fr}textarea{min-height:180px}nav button{padding:9px}nav button:last-child{margin-left:0}.row{padding:13px}header small{font-size:12px}}
+</style></head><body><main>
+<header><strong>Pasteveil</strong><small>● Offline · In this tab only</small><button id="clear">Clear session</button></header>
+<h1>Keep the context. Hide the details.</h1>
+<p>Mask personal details before asking AI for help. Bring them back when you have a reply.</p>
+<nav aria-label="Editor mode"><button id="mask" aria-pressed="true">1 &nbsp; Mask draft</button><button id="restore" aria-pressed="false">2 &nbsp; Restore reply</button><button id="sample">Try an example</button></nav>
+<section><article><div class="row"><label for="source" id="left">Original draft</label><small id="size">0 characters</small></div>
+<textarea id="source" autocomplete="off" spellcheck="false" placeholder="Paste an email, message or support request…"></textarea>
+<div class="row" id="manual"><input aria-label="Custom phrase to hide" id="phrase" spellcheck="false" autocomplete="off" placeholder="Name, address or custom phrase"><button id="add">+ Hide phrase</button></div></article>
+<article><div class="row"><label for="result" id="right">Masked preview</label><span id="counts"></span></div>
+<textarea id="result" readonly spellcheck="false" placeholder="Your preview will appear here."></textarea>
+<div class="row"><small id="summary"></small><button class="primary" id="copy" disabled>Copy masked text</button></div></article></section>
+<div id="tags"></div><footer><div id="status" role="status"></div>
+<small>Checks common email addresses, US phone numbers, SSNs and card-like numbers. Add names and addresses manually. Review every preview. Detection can miss details or mask ordinary numbers. Keep this tab open to restore. Clearing does not erase your device clipboard.</small></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const rules=[
+ ['EMAIL',/(?<![\w.%+'-])[\w.%+'-]+@[\w.-]+\.[a-zA-Z]{2,}/g],
+ ['SSN',/\b\d{3}-\d{2}-\d{4}\b/g],
+ ['CARD',/\b(?:\d[ -]?){12,18}\d\b/g],
+ ['PHONE',/(?:\+?1[ .-]?)?(?:\(\d{3}\)|\b\d{3})[ .-]?\d{3}[ .-]?\d{4}\b/g]
+];
+let revision=crypto.getRandomValues(new Uint32Array(1))[0],lastInput=null;
+let restoring=false,draft='',reply='',custom=[],lookup=new Map(),prefix='';
+function render(){
+ const text=$('source').value;
+ $('size').textContent=text.length.toLocaleString()+' characters';
+ if(text.length>20000){if(!restoring){lookup.clear();lastInput=null}$('result').value='';$('copy').disabled=true;$('status').textContent='Use a shorter input.';return}
+ let n=0,out='';
+ if(restoring){
+  reply=text;
+  out=text.replace(/\[PV\d*_[A-Z]+_\d+\]/g,key=>{
+   if(!lookup.has(key))return key;
+   n++;return lookup.get(key)
+  });
+ }else{
+  draft=text;lookup.clear();
+  const state=JSON.stringify([text,custom]);
+  if(lastInput!==state){revision++;lastInput=state}
+  prefix='PV'+revision;
+  while(text.includes('['+prefix+'_'))prefix='PV'+(++revision);
+  const hits=[],keys=new Map(),counts={};
+  for(const [type,re] of rules)for(const m of text.matchAll(re))hits.push([m.index,m.index+m[0].length,type]);
+  for(const phrase of custom){
+   let i=0;while((i=text.indexOf(phrase,i))!==-1){hits.push([i,i+phrase.length,'CUSTOM']);i++}
+  }
+  hits.sort((a,b)=>a[0]-b[0]||b[1]-a[1]);
+  let end=0;
+  for(let i=0;i<hits.length;i++){
+   let [start,stop,type]=hits[i];
+   while(i+1<hits.length&&hits[i+1][0]<stop){
+    const other=hits[++i];if(other[1]>stop){stop=other[1];type='CUSTOM'}
+   }
+   const value=text.slice(start,stop);
+   if(!keys.has(value)){
+    counts[type]=(counts[type]||0)+1;
+    const key='['+prefix+'_'+type+'_'+counts[type]+']';
+    keys.set(value,key);lookup.set(key,value)
+   }
+   out+=text.slice(end,start)+keys.get(value);end=stop;n++
+  }
+  out+=text.slice(end)
+ }
+ $('result').value=out;$('copy').disabled=!out;
+ $('counts').textContent=n+(restoring?' restored':' masked');
+ $('summary').textContent=restoring?'Contains original details':lookup.size+' unique placeholders';
+ $('status').textContent=restoring?'Only exact placeholders from the current draft are restored. Verify the reply before sharing.':'Review the preview before copying. Editing the draft updates the placeholder map.';
+}
+function mode(value){
+ restoring=value;
+ $('source').value=value?reply:draft;
+ $('mask').setAttribute('aria-pressed',String(!value));$('restore').setAttribute('aria-pressed',String(value));
+ $('left').textContent=value?'AI reply':'Original draft';
+ $('right').textContent=value?'Restored preview':'Masked preview';
+ $('source').placeholder=value?'Paste the reply with its placeholders…':'Paste an email, message or support request…';
+ $('copy').textContent=value?'Copy restored text':'Copy masked text';
+ for(const id of ['manual','tags','sample'])$(id).hidden=value;
+ render()
+}
+function tags(){
+ $('tags').replaceChildren();
+ custom.forEach((p,i)=>{const el=document.createElement('button');el.textContent=p+' ×';el.title='Remove phrase';el.onclick=()=>{custom.splice(i,1);tags();render()};$('tags').append(el)})
+}
+$('source').oninput=render;
+$('mask').onclick=()=>mode(false);$('restore').onclick=()=>mode(true);
+$('add').onclick=()=>{
+ const p=$('phrase').value.trim();
+ if(!p||custom.includes(p))return;
+ if(custom.length>=20){$('status').textContent='Remove a phrase before adding another.';return}
+ custom.push(p);$('phrase').value='';tags();render()
+};
+$('phrase').onkeydown=e=>{if(e.key==='Enter')$('add').click()};
+function reset(){lastInput=null;draft=reply='';custom=[];$('phrase').value='';tags();mode(false)}
+$('clear').onclick=reset;
+$('sample').onclick=()=>{
+ if((draft||reply||custom.length)&&!confirm('Replace this session with the example?'))return;
+ reset();custom=['Maya Chen'];draft='Help me write a polite follow-up about my appointment.\n\nMy name is Maya Chen. Please contact me at maya@example.org or (202) 555-0146. Send the confirmation to maya@example.org.\n\nThanks,\nMaya Chen';tags();mode(false)
+};
+$('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText($('result').value);$('status').textContent='Copied to your clipboard.'}
+ catch{$('result').select();$('status').textContent='Text selected. Use Ctrl+C or Command+C to copy.'}
+};
+window.addEventListener('pagehide',reset);reset();
+</script></body></html>
